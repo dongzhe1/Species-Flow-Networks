@@ -1,11 +1,12 @@
 """Check hon_sf.py --legacy against the notebook outputs of 2018 (data/2018).
 
-    python Code/HON_Code/compare_legacy.py <dir of hon_sf.py run --legacy> data/2018
+    python Code/HON_Code/compare_legacy.py <dir of hon_sf.py run --legacy --write-inputs> data/2018
 
 
 Lines are compared after sorting (the notebooks iterate sets, so their line order is arbitrary). Where a file differs,
 lines are matched on their non-numeric key and the numbers compared with relative tolerance 1e-9 (sums taken in a
-different order differ in the last bits)."""
+different order differ in the last bits). Outputs of hon_sf.py written as <name>.gz are read from there."""
+import gzip
 import math
 import sys
 from pathlib import Path
@@ -30,6 +31,12 @@ PAIRS = {"input_ballast.txt": "l_InputForHON_Ballast_env_Eco_16.csv",
          "trans_honet_fouling.net": "trans_HONet_Fouling_env_Eco_2018_16.net"}
 
 
+def lines(path):
+    gz = path.with_name(path.name + ".gz")
+    with (gzip.open(gz, "rt") if gz.exists() else open(path)) as f:
+        return sorted(l.rstrip("\n").rstrip() for l in f)
+
+
 def split(line):
     toks = line.replace(",", " ").split()
     key, nums = [], []
@@ -43,8 +50,8 @@ def split(line):
 
 
 for new, old in PAIRS.items():
-    a = sorted(l.rstrip("\n").rstrip() for l in open(NEW / new))
-    b = sorted(l.rstrip("\n").rstrip() for l in open(OLD / old))
+    a = lines(NEW / new)
+    b = lines(OLD / old)
     if a == b:
         print(f"{new:28s} identical ({len(a):,} lines)")
         continue

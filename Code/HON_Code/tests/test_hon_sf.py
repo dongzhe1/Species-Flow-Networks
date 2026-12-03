@@ -189,3 +189,99 @@ def test_short_hop_keeps_trajectory(tmp_path):
     s = hs.prepare(tmp_path / "m.txt", PORTS, P2C, tmp_path / "o")
     assert s["no_record_trip_not_positive"] == 1
     assert [q for q, _ in read_input(tmp_path / "o" / "input_ballast.txt")] == [("4", "5"), ("3", "4", "5")]
+
+
+# ---- 2026-12-03: prepare -> build in memory, --maxima-only, gzip outputs: results must not change ----
+def routes(path):
+    """Three ships calling ports 1-6 (international legs, short stays), enough for second-order rules."""
+    from datetime import datetime, timedelta
+    rows, t0 = [], datetime(2018, 1, 1)
+    for ship, places, typ in [("A", ["1", "3", "4", "5", "6", "3", "4", "1"], "Bulk"),
+                              ("B", ["2", "3", "4", "6", "5", "4", "3", "2"], "Tanker"),
+                              ("C", ["1", "4", "3", "5", "6", "4", "3", "5"], "Container")]:
+        prev, t = "5", t0                                    # a known port: legacy looks up both ROUT ends
+        for i, p in enumerate(places):
+            trip = 1 if i == 0 else 6 + i
+            t = t + timedelta(days=trip)
+            arr, sail = t, t + timedelta(days=2)
+            rows.append(mv(ship, p, prev, arr.strftime("%Y-%m-%d %H:%M:%S"), sail.strftime("%Y-%m-%d %H:%M:%S"),
+                           2, trip, typ=typ, bd=str(3000 + 500 * i)))
+            prev, t = p, sail
+    write_moves(path, rows)
+
+
+def nested(d):
+    return [(s, list(t.items())) for s, t in d.items()]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_memory_inputs_equal_files(tmp_path, legacy):
+    routes(tmp_path / "m.txt")
+    f = hs.prepare(tmp_path / "m.txt", PORTS, P2C, tmp_path / "f", legacy=legacy)
+    mem = hs.MemoryInputs(legacy)
+    g = hs.prepare(tmp_path / "m.txt", PORTS, P2C, tmp_path / "g", legacy=legacy, inputs=mem)
+    assert not (tmp_path / "g" / "input_ballast.txt").exists()
+    assert f["lines_written"]["ballast"] > 0
+    for k in hs.KINDS:                                        # same keys, order and values as 03 reading the file
+        assert nested(hs.read_inputs(tmp_path / "f" / f"input_{k}.txt", legacy)) == nested(mem.dist[k])
+    assert f.pop("inputs") == "files" and g.pop("inputs") == "memory" and f == g
+
+
+def write_ref(tmp_path):
+    with open(tmp_path / "places.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=COLS)
+        w.writeheader()
+        w.writerows(PORTS.values())
+    rows = "".join(f"{k},{v['Country_id']}\n" for k, v in P2C.items())
+    (tmp_path / "p2c.csv").write_text("Port_id,Country_id\n" + rows)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_run_in_memory_same_outputs(tmp_path, legacy):
+    import gzip
+    import json
+    routes(tmp_path / "m.txt")
+    write_ref(tmp_path)
+    lg = ["--legacy"] if legacy else []
+    places = ["--places", str(tmp_path / "places.csv")]
+    args = places + ["--moves", str(tmp_path / "m.txt"), "--port-country", str(tmp_path / "p2c.csv")] + lg
+    hs.main(["run", "--out", str(tmp_path / "mem")] + args)                 # prepare -> build -> aggregate in memory
+    hs.main(["run", "--out", str(tmp_path / "wi"), "--write-inputs"] + args)
+    hs.main(["prepare", "--out", str(tmp_path / "file")] + args)              # the steps one by one, through files
+    hs.main(["build", "--out", str(tmp_path / "file")] + lg)
+    hs.main(["aggregate", "--out", str(tmp_path / "file")] + places + lg)
+    mem = sorted(p.name for p in (tmp_path / "mem").iterdir())
+    for d in ("wi", "file"):
+        assert sorted(p.name for p in (tmp_path / d).iterdir()) == sorted(mem + ["input_ballast.txt",
+                                                                               "input_fouling.txt"])
+    assert {"rules_ballast.txt.gz", "honet_ballast.csv.gz", "links_ballast.csv", "port_risk.csv"} <= set(mem)
+    for n in mem:
+        if n != "hon_summary.json":
+            for d in ("wi", "file"):
+                assert (tmp_path / "mem" / n).read_bytes() == (tmp_path / d / n).read_bytes(), (d, n)
+    for n in ("input_ballast.txt", "input_fouling.txt"):
+        assert (tmp_path / "wi" / n).read_bytes() == (tmp_path / "file" / n).read_bytes(), n
+    assert gzip.decompress((tmp_path / "mem" / "rules_ballast.txt.gz").read_bytes()).strip()
+    a, b, c = (json.loads((tmp_path / d / "hon_summary.json").read_text()) for d in ("mem", "wi", "file"))
+    assert a["prepare"].pop("inputs") == "memory"
+    assert b["prepare"].pop("inputs") == c["prepare"].pop("inputs") == "files"
+    for s in ("prepare", "build", "aggregate"):
+        assert a[s] == b[s] == c[s], s
+
+
+def test_maxima_only(tmp_path):
+    routes(tmp_path / "m.txt")
+    full = hs.prepare(tmp_path / "m.txt", PORTS, P2C, tmp_path / "a")
+    mx = hs.prepare(tmp_path / "m.txt", PORTS, P2C, tmp_path / "b", maxima_only=True)
+    assert not (tmp_path / "b").exists()
+    assert (mx["own_max_ballast"], mx["own_max_fouling"]) == (full["own_max_ballast"], full["own_max_fouling"])
+    assert mx["lines_written"] is None and mx["inputs"] == "none (maxima only)"
+
+
+def test_gz_text_repeatable(tmp_path):
+    for n in ("a.txt.gz", "b.txt.gz"):
+        with hs.gz_text(tmp_path / n) as f:
+            f.write("1 2 => 3 0.5\n")
+    assert (tmp_path / "a.txt.gz").read_bytes() == (tmp_path / "b.txt.gz").read_bytes()
+    with hs.open_text(tmp_path / "a.txt.gz") as f:
+        assert f.read() == "1 2 => 3 0.5\n"

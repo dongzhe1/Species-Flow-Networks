@@ -65,23 +65,32 @@ python Code/HON_Code/hon_sf.py run --moves data/moves/moves_cleaned_2018.txt \
   - `--terms-from <moves_cleaned file>` reuses the ship terms of an existing cleaned file instead.
 - `hon_sf.py`:
   - The steps can be run one by one (`prepare`, `build`, `aggregate`, with the same `--out`).
+  - `run` hands data from step to step in memory, not through files. The weighted sub-trajectories of step 2
+    (`input_{ballast,fouling}.txt`, about 0.5 GB a year) are not written unless `run --write-inputs`; step 4 takes
+    the network of step 3 directly (`honet_*.csv.gz` is still written as an output). The steps run one by one
+    still pass files.
   - Options: `--eco`, `--no-env`, `--regime`, `--order`, `--max-order`, `--min-support`, `--coords-fix`,
-    `--scale-from` and `--legacy`.
+    `--scale-from`, `--ballast-factor`, `--ballast-nbic` and `--legacy` (see the docstring of `hon_sf.py`).
 - Both scripts have `--legacy`, which reproduces the notebooks with their problems.
 
 Outputs of `hon_sf.py`:
 
 | File | Content |
 |------|---------|
-| `input_{ballast,fouling}.txt` | Weighted sub-trajectories (HON input) |
-| `rules_*.txt` | HON rules |
-| `honet_*.csv` | Higher-order network |
-| `net_*.txt` | Physical port network |
+| `input_{ballast,fouling}.txt` | Weighted sub-trajectories (HON input); only with `prepare` or `run --write-inputs` |
+| `rules_*.txt.gz` | HON rules |
+| `honet_*.csv.gz` | Higher-order network |
+| `net_*.txt.gz` | Physical port network |
 | `links_*.csv` | Link table with port names, coordinates and countries |
-| `port_risk_out_*.txt` | Outgoing port risk, in the format of the old step 4 |
+| `port_risk_out_*.txt.gz` | Outgoing port risk, in the format of the old step 4 |
 | `port_risk.csv` | Outgoing and incoming port risk, ballast and fouling |
-| `trans_honet_*.{net,dic}` | Node dictionary and network for clustering |
+| `trans_honet_*.{net,dic}.gz` | Node dictionary and network for clustering |
 | `hon_summary.json` | Counts and settings |
+
+The `.gz` files are gzip text; `zcat`, `gzip.open(path, "rt")` and `pandas.read_csv` read them. The same content
+always gives the same bytes. `aggregate` also reads `honet_*.csv` of runs made before 2026-12-03, and
+`compare_legacy.py` reads either form. The results are unchanged: decompressed, every output is byte for byte the
+same as before (checked on 2018 Lloyd's moves with `--legacy` and on other runs; tests in `tests/test_hon_sf.py`).
 
 Not converted: step 1 (per-ship traces; not read by later steps), step 5 (cluster translation for GIS figures) and
 the trade and stay adjustments of step 2 (switched off in the notebooks).
@@ -196,7 +205,8 @@ The largest ports' risks are close to 1 in both runs, so their order at the top 
 
 Step 2 divides every P(NIS) by the largest in the run, so years run separately are on different scales. The HON rule
 threshold also depends on that scale. `--scale-from <hon_summary.json ...>` uses the largest maxima of the given runs,
-so that several years share one scale.
+so that several years share one scale. `hon_sf.py prepare --maxima-only` computes only these maxima and writes
+nothing but the summary.
 
 ---
 
